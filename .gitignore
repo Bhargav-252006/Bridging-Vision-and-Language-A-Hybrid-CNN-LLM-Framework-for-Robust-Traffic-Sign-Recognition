@@ -84,3 +84,7 @@ models/
 # Local-only folders (not committed)
 docs/
 not_required/
+
+# Paper experiment outputs that stay on the server
+paper_experiments/outputs/logits/
+paper_experiments/outputs/llm/
