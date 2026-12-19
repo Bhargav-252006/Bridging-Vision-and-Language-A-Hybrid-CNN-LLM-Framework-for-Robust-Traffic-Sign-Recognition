@@ -8,3 +8,5 @@ matplotlib
 pillow
 requests
 kagglehub  # only for prepare_data.py --kaggle
+transformers>=4.49  # vlm_eval.py
+accelerate          # vlm_eval.py

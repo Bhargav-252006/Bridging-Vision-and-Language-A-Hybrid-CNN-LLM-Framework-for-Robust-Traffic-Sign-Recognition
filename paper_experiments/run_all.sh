@@ -5,6 +5,7 @@
 #   GPUS="0 1 2" bash run_all.sh    # spread training over several GPUs
 #   SEEDS="0 1 2 3 4" bash run_all.sh
 #   ABLATION=0 bash run_all.sh      # skip the plain cross-entropy ablation
+#   VLM=0 bash run_all.sh           # skip the vision-language model study
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -69,6 +70,11 @@ if [ -n "${OPENROUTER_API_KEY:-}" ]; then
   python llm_eval.py --tag main 2>&1 | tee logs/llm_eval.log
 else
   echo "OPENROUTER_API_KEY not set: skipping llm_eval.py (run it later)"
+fi
+
+# ── 5. vision-language model study (free, runs locally on the GPU) ──
+if [ "${VLM:-1}" = "1" ]; then
+  CUDA_VISIBLE_DEVICES=${gpu_list[0]} python vlm_eval.py --tag main 2>&1 | tee logs/vlm_eval.log
 fi
 
 echo "all done: see outputs/results/ and outputs/figures/"

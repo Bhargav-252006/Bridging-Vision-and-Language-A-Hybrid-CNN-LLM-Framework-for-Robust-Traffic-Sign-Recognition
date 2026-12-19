@@ -69,9 +69,12 @@ seeds, rerun `python predict.py --overwrite`. Run `evaluate.py` and
 | Logits | `python predict.py` | `outputs/logits/main/*.npz` |
 | Analysis | `python evaluate.py` | `outputs/results/main/*.csv`, `outputs/figures/main/*.png` |
 | LLM study | `python llm_eval.py --n 400` | `llm_summary.csv`, `llm_per_image.csv` |
+| Vision-model study (free, local GPU) | `python vlm_eval.py` | `vlm_summary_<model>.csv`, `vlm_per_image_<model>.csv` |
 | Preview | `python corruptions.py` | `outputs/figures/corruption_preview.png` |
 
 `python llm_eval.py --dry-run` prints one prompt without calling the API.
+
+`vlm_eval.py` runs Qwen2.5-VL-7B locally (about 16 GB of GPU memory, downloaded once into the Hugging Face cache) in three settings on the routed images: `text` (top-3 only, no image), `verify` (image + top-3) and `blind` (image only, pick from 43 classes). Same model and prompt for `text` and `verify`, so their difference is what seeing the image adds. `--dry-run` prints the prompts and saves the example input image. Use `--model Qwen/Qwen2.5-VL-3B-Instruct` on a smaller GPU.
 To compare LLMs: `python llm_eval.py --models meta-llama/llama-3.1-8b-instruct meta-llama/llama-3.3-70b-instruct`
 (check the model IDs on openrouter.ai first). Responses are cached in `outputs/llm/`.
 
@@ -86,6 +89,7 @@ To compare LLMs: `python llm_eval.py --models meta-llama/llama-3.1-8b-instruct m
 | Uncertainty baselines vs rule-based reviewer | `error_detection.csv`, `risk_coverage_*.png` |
 | Robustness | `corruption_accuracy.csv`, `corruption_accuracy.png` |
 | LLM vs rules on routed images | `llm_summary.csv` (+ read the reasons in `llm_per_image.csv`) |
+| Does seeing the image help? (text vs verify vs blind, clean vs corrupted) | `vlm_summary_<model>.csv` |
 | Label-smoothing ablation | `outputs/results/ce/classification.csv` vs `main` |
 
 Describe the training recipe as the code runs it: AdamW (weight decay 1e-4),
