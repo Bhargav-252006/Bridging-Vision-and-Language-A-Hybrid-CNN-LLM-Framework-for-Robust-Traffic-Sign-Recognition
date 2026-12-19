@@ -7,4 +7,4 @@ scikit-learn
 matplotlib
 pillow
 requests
-kagglehub
+kagglehub  # only for prepare_data.py --kaggle

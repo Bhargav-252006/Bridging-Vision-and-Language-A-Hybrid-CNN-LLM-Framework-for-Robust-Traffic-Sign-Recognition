@@ -33,9 +33,9 @@ cd llm/paper_experiments
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Data: downloads GTSRB from Kaggle (needs ~/.kaggle/kaggle.json or
-#    KAGGLE_USERNAME/KAGGLE_KEY). Or pass a folder with Train.csv/Test.csv:
-python prepare_data.py            # or: python prepare_data.py --source /path/to/gtsrb
+# 3. Data: downloads the official GTSRB archives (~365 MB, no login needed).
+#    Alternatives: --kaggle (needs a Kaggle key) or --source /path/with/Train.csv
+python prepare_data.py
 
 # 4. Quick check that everything runs (2 epochs on a small subset, ~2 min)
 python train.py --model resnet18 --seed 0 --epochs 2 --limit 2000 --tag smoke
@@ -64,7 +64,7 @@ seeds, rerun `python predict.py --overwrite`. Run `evaluate.py` and
 
 | Step | Command | Output |
 |---|---|---|
-| Data + split | `python prepare_data.py` | `data/gtsrb/`, `data/split.json` |
+| Data + split | `python prepare_data.py` | `data/raw/` (archives), `data/gtsrb/`, `data/split.json` |
 | Train | `python train.py --model convnext_tiny --seed 0` | `checkpoints/main/*.pt`, `*.json` (history, best epoch, time) |
 | Logits | `python predict.py` | `outputs/logits/main/*.npz` |
 | Analysis | `python evaluate.py` | `outputs/results/main/*.csv`, `outputs/figures/main/*.png` |

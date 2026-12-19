@@ -2,18 +2,25 @@
 Step 0: get the full 43-class GTSRB into data/gtsrb/{train,test}/<ClassId>/
 and write the track-aware train/val split to data/split.json.
 
-    python prepare_data.py                      # downloads from Kaggle (kagglehub)
-    python prepare_data.py --source /path/gtsrb # folder that holds Train.csv / Test.csv
+    python prepare_data.py                      # official GTSRB archives (no login needed)
+    python prepare_data.py --kaggle             # Kaggle copy via kagglehub (needs a Kaggle key)
+    python prepare_data.py --source /path/gtsrb # local Kaggle-style folder with Train.csv / Test.csv
 """
 
 import argparse
 import shutil
+import urllib.request
+import zipfile
 from collections import Counter
 from pathlib import Path
 
 import pandas as pd
+from PIL import Image
 
 import common
+
+OFFICIAL = "https://sid.erda.dk/public/archives/daaeac0d7ce1152aea9b61d9f1e19370"
+ARCHIVES = ["GTSRB_Final_Training_Images.zip", "GTSRB_Final_Test_Images.zip", "GTSRB_Final_Test_GT.zip"]
 
 
 def copy_split(root, csv_name, split):
@@ -30,19 +37,66 @@ def copy_split(root, csv_name, split):
     print(f"  {split}: {len(df):,} images listed, {copied:,} copied")
 
 
+def save_png(src, dest):
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        Image.open(src).convert("RGB").save(dest)
+
+
+def prepare_official():
+    """Official archives: training images are Images/000CC/TTTTT_FFFFF.ppm, test
+    images are Images/NNNNN.ppm with labels in GT-final_test.csv. Files are
+    converted to PNG and named like the Kaggle copy (CCCCC_TTTTT_FFFFF.png) so
+    common.track_id can read the track."""
+    raw = common.DATA_DIR.parent / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    for name in ARCHIVES:
+        zpath = raw / name
+        if not zpath.exists():
+            print(f"  downloading {name} ...", flush=True)
+            urllib.request.urlretrieve(f"{OFFICIAL}/{name}", zpath.with_suffix(".part"))
+            zpath.with_suffix(".part").rename(zpath)
+        marker = raw / f".{name}.extracted"
+        if not marker.exists():
+            with zipfile.ZipFile(zpath) as z:
+                z.extractall(raw)
+            marker.touch()
+
+    train_root = raw / "GTSRB" / "Final_Training" / "Images"
+    n = 0
+    for cls_dir in sorted(p for p in train_root.iterdir() if p.is_dir()):
+        cls = int(cls_dir.name)
+        for f in sorted(cls_dir.glob("*.ppm")):
+            save_png(f, common.DATA_DIR / "train" / str(cls) / f"{cls:05d}_{f.stem}.png")
+            n += 1
+    print(f"  train: {n:,} images")
+
+    test_root = raw / "GTSRB" / "Final_Test" / "Images"
+    gt = pd.read_csv(raw / "GT-final_test.csv", sep=";")
+    for _, row in gt.iterrows():
+        src = test_root / row["Filename"]
+        save_png(src, common.DATA_DIR / "test" / str(int(row["ClassId"])) / f"{src.stem}.png")
+    print(f"  test: {len(gt):,} images")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", type=Path, help="Folder with Train.csv and Test.csv")
+    ap.add_argument("--source", type=Path, help="Kaggle-style folder with Train.csv and Test.csv")
+    ap.add_argument("--kaggle", action="store_true", help="Download the Kaggle copy with kagglehub")
     args = ap.parse_args()
 
-    root = args.source
-    if root is None:
-        import kagglehub
-        root = Path(kagglehub.dataset_download("meowmeowmeowmeowmeow/gtsrb-german-traffic-sign"))
-    print(f"Source: {root}")
     print(f"Target: {common.DATA_DIR}")
-    copy_split(root, "Train.csv", "train")
-    copy_split(root, "Test.csv", "test")
+    if args.source or args.kaggle:
+        root = args.source
+        if root is None:
+            import kagglehub
+            root = Path(kagglehub.dataset_download("meowmeowmeowmeowmeow/gtsrb-german-traffic-sign"))
+        print(f"Source: {root}")
+        copy_split(root, "Train.csv", "train")
+        copy_split(root, "Test.csv", "test")
+    else:
+        print(f"Source: {OFFICIAL}")
+        prepare_official()
 
     train, val = common.make_split()
     test = common.load_split("test")
