@@ -27,14 +27,33 @@ sys.path.insert(0, str(REPO / "TotalDataSetLLm"))
 from model_architectures import MODEL_REGISTRY  # noqa: E402
 from llm_reviewer import SIGN_NAMES, SEMANTIC_GROUPS, get_semantic_group  # noqa: E402,F401
 
-DATA_DIR = Path(os.environ.get("GTSRB_DIR", ROOT / "data" / "gtsrb"))
-SPLIT_FILE = Path(os.environ.get("GTSRB_SPLIT", ROOT / "data" / "split.json"))
-CKPT_DIR = ROOT / "checkpoints"
-LOGIT_DIR = ROOT / "outputs" / "logits"
-RESULT_DIR = ROOT / "outputs" / "results"
-FIG_DIR = ROOT / "outputs" / "figures"
+# DATASET=gtsrb (default) or DATASET=btsc (Belgium Traffic Sign Classification,
+# the second dataset). GTSRB keeps the original paths; every other dataset gets
+# its own runs/<dataset>/ folder so nothing is mixed up.
+DATASET = os.environ.get("DATASET", "gtsrb").lower()
+if DATASET not in ("gtsrb", "btsc"):
+    raise ValueError(f"DATASET must be gtsrb or btsc, got {DATASET!r}")
 
-NUM_CLASSES = 43
+if DATASET == "gtsrb":
+    DATA_DIR = Path(os.environ.get("GTSRB_DIR", ROOT / "data" / "gtsrb"))
+    SPLIT_FILE = Path(os.environ.get("GTSRB_SPLIT", ROOT / "data" / "split.json"))
+    OUT_ROOT = ROOT
+    NUM_CLASSES = 43
+else:
+    DATA_DIR = ROOT / "data" / DATASET
+    SPLIT_FILE = ROOT / "data" / f"split_{DATASET}.json"
+    OUT_ROOT = ROOT / "runs" / DATASET
+    NUM_CLASSES = 62
+    # Class names and semantic groups exist only for GTSRB, so the rule-based
+    # reviewer and the vision-language study are GTSRB-only.
+    SIGN_NAMES = {i: f"class {i}" for i in range(NUM_CLASSES)}
+    SEMANTIC_GROUPS = {}
+
+CKPT_DIR = OUT_ROOT / "checkpoints"
+LOGIT_DIR = OUT_ROOT / "outputs" / "logits"
+RESULT_DIR = OUT_ROOT / "outputs" / "results"
+FIG_DIR = OUT_ROOT / "outputs" / "figures"
+
 IMG_SIZE = 32
 MEAN = [0.3337, 0.3064, 0.3171]
 STD = [0.2672, 0.2564, 0.2629]
@@ -68,7 +87,7 @@ def get_device():
 
 
 # ── Data index ──────────────────────────────────────────────────────────────
-# Folders are named by GTSRB ClassId. We map the folder name to an int label
+# Folders are named by ClassId. We map the folder name to an int label
 # ourselves: torchvision's ImageFolder sorts names as strings ("0","1","10",…),
 # which silently shuffles the label order.
 
@@ -105,7 +124,8 @@ def make_split():
     for label in sorted(by_class):
         tracks = sorted(by_class[label])
         rng.shuffle(tracks)
-        n_val = max(1, round(len(tracks) * VAL_FRACTION))
+        # A class with a single track keeps it for training (only happens in BTSC).
+        n_val = max(1, round(len(tracks) * VAL_FRACTION)) if len(tracks) > 1 else 0
         for i, t in enumerate(tracks):
             dest = val if i < n_val else train
             dest.extend((p, label) for p in by_class[label][t])

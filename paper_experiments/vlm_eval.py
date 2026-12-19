@@ -9,14 +9,22 @@ local model is run in three settings:
           (the paper's original text-only verifier idea)
   verify  the image plus the CNN's top-3
   blind   the image alone, pick one of the 43 classes (VLM as a classifier)
+  verify_hires, blind_hires
+          the same two settings, but the VLM sees the original camera crop
+          (GTSRB crops are 15-250 px) instead of the 32x32 CNN input. This
+          tests whether the VLM fails only because the CNN input is tiny.
+          Corruptions are defined on the 32x32 input, so these two settings
+          run on the clean routed images only.
 
 Each setting is compared with the CNN itself, the rule-based reviewer and the
 plain entropy score on the same images. Because `text` and `verify` use the
 same model and the same prompt, the difference between them is exactly what
 seeing the image adds.
 
-The VLM sees the same 32x32 pixels the CNN saw (with the same corruption),
-enlarged to 224x224.
+In text/verify/blind the VLM sees the same 32x32 pixels the CNN saw (with the
+same corruption), enlarged to 224x224. All clean routed images are always in
+the study set, so the 32x32 and full-resolution settings are compared on
+exactly the same clean images.
 
     python vlm_eval.py                                   # Qwen2.5-VL-7B, all three settings
     python vlm_eval.py --model Qwen/Qwen2.5-VL-3B-Instruct --n 200
@@ -41,7 +49,7 @@ import corruptions
 from llm_eval import pick_samples, score
 from llm_reviewer import SIGN_NAMES
 
-MODES = ["text", "verify", "blind"]
+MODES = ["text", "verify", "blind", "verify_hires", "blind_hires"]
 VIEW_SIZE = 224
 CLASS_LIST = "\n".join(f"{i}: {SIGN_NAMES[i]}" for i in range(common.NUM_CLASSES))
 
@@ -53,7 +61,20 @@ def candidates(row):
                      f"(confidence {float(row[f'top{j}_conf']):.2f})" for j in (1, 2, 3))
 
 
+def base_mode(mode):
+    return mode.replace("_hires", "")
+
+
+def is_hires(mode):
+    return mode.endswith("_hires")
+
+
 def prompt(mode, row):
+    if mode == "blind_hires":
+        return ("This is a German traffic sign, cropped from a road photo.\n"
+                f"The possible classes are:\n{CLASS_LIST}\n\n"
+                'Which class is it? Reply with JSON only: {"class_id": <number>}')
+    mode = base_mode(mode)
     if mode == "blind":
         return ("This is a German traffic sign, cropped and shown at low resolution.\n"
                 f"The possible classes are:\n{CLASS_LIST}\n\n"
@@ -79,7 +100,7 @@ def parse(text, mode, row):
         cid = int(obj.get("class_id", -1))
     except (json.JSONDecodeError, TypeError, ValueError):
         return None
-    if mode == "blind":
+    if base_mode(mode) == "blind":
         return ("", cid) if 0 <= cid < common.NUM_CLASSES else None
     d = str(obj.get("decision", "")).strip().upper()
     if d not in ("AGREE", "DISAGREE"):
@@ -97,8 +118,11 @@ class Images:
         self.test = common.load_split("test")
         self.corrupters = {}
 
-    def get(self, split, index):
+    def get(self, split, index, hires=False):
         img = Image.open(self.test[index][0]).convert("RGB")
+        if hires:  # original camera crop, clean only
+            assert split == "test", "full-resolution view exists only for clean images"
+            return img.resize((VIEW_SIZE, VIEW_SIZE), Image.BICUBIC)
         if split == "test":
             img = img.resize((common.IMG_SIZE, common.IMG_SIZE), Image.BILINEAR)
         else:
@@ -145,11 +169,13 @@ def run_mode(vlm, mode, samples, images, cache_path):
         for line in cache_path.read_text(encoding="utf-8").splitlines():
             rec = json.loads(line)
             done[(rec["split"], rec["index"])] = rec
+    if is_hires(mode):
+        samples = samples[samples.split == "test"]
     todo = [r for _, r in samples.iterrows() if (r["split"], int(r["index"])) not in done]
     print(f"\n{mode}: {len(done)} cached, {len(todo)} to run", flush=True)
     with cache_path.open("a", encoding="utf-8") as f:
         for i, row in enumerate(todo, 1):
-            image = None if mode == "text" else images.get(row["split"], int(row["index"]))
+            image = None if mode == "text" else images.get(row["split"], int(row["index"]), is_hires(mode))
             t0 = time.time()
             text = vlm.ask(prompt(mode, row), image)
             rec = {"split": row["split"], "index": int(row["index"]), "text": text,
@@ -176,13 +202,17 @@ def summarize(samples, results):
     if wrong.any() and (~wrong).any():
         rows.append({"method": "entropy score (AUROC for spotting errors)",
                      "error_AUROC_%": 100 * roc_auc_score(wrong, samples.entropy.to_numpy())})
-    for mode, (dec, cid, fail, lat) in results.items():
-        row = {"method": f"VLM {mode}", "accuracy_%": 100 * (cid == y).mean(),
-               "parse_fail_%": 100 * fail.mean(), "median_latency_s": float(np.median(lat))}
-        if mode != "blind":
-            row |= score(dec, wrong)
-            row["fixed_errors"] = int(((cid == y) & wrong).sum())
-            row["broke_correct"] = int(((cid != y) & ~wrong).sum())
+    for mode, (dec, cid, fail, lat, avail) in results.items():
+        if not avail.any():
+            continue
+        a = avail
+        row = {"method": f"VLM {mode}", "images_scored": int(a.sum()),
+               "accuracy_%": 100 * (cid[a] == y[a]).mean(),
+               "parse_fail_%": 100 * fail[a].mean(), "median_latency_s": float(np.median(lat[a]))}
+        if base_mode(mode) != "blind":
+            row |= score(dec[a], wrong[a])
+            row["fixed_errors"] = int(((cid[a] == y[a]) & wrong[a]).sum())
+            row["broke_correct"] = int(((cid[a] != y[a]) & ~wrong[a]).sum())
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -192,13 +222,16 @@ def main():
     ap.add_argument("--tag", default="main")
     ap.add_argument("--model", default="Qwen/Qwen2.5-VL-7B-Instruct")
     ap.add_argument("--modes", nargs="+", default=MODES, choices=MODES)
-    ap.add_argument("--n", type=int, default=1000, help="Routed images to study (all errors up to n/2)")
+    ap.add_argument("--n", type=int, default=1500,
+                    help="Routed images to study: all clean ones, then corrupted ones (errors up to half)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
     res_dir = common.RESULT_DIR / args.tag
     df = pd.read_csv(res_dir / "gated_samples.csv")
-    samples = pick_samples(df, args.n)
+    clean = df[df.split == "test"]
+    corrupted = pick_samples(df[df.split != "test"], max(0, args.n - len(clean)))
+    samples = pd.concat([clean, corrupted]).sample(frac=1, random_state=0).reset_index(drop=True)
     print(f"routed images available: {len(df):,} ({(~df.correct).sum()} CNN errors) | "
           f"study set: {len(samples)} ({(~samples.correct).sum()} errors)")
 
@@ -206,8 +239,15 @@ def main():
         row = samples.iloc[0]
         for mode in args.modes:
             print(f"\n----- {mode} -----\n{prompt(mode, row)}")
-        Images().get(row["split"], int(row["index"])).save(res_dir / "vlm_example_input.png")
+        imgs = Images()
+        imgs.get(row["split"], int(row["index"])).save(res_dir / "vlm_example_input.png")
         print(f"\nexample image the VLM sees: {res_dir / 'vlm_example_input.png'}")
+        c = samples[samples.split == "test"]
+        if len(c):
+            r = c.iloc[0]
+            imgs.get("test", int(r["index"]), hires=True).save(res_dir / "vlm_example_input_hires.png")
+            imgs.get("test", int(r["index"])).save(res_dir / "vlm_example_input_32.png")
+            print(f"same clean image at 32x32 and full resolution: vlm_example_input_32.png / _hires.png")
         return
 
     images = Images()
@@ -220,9 +260,16 @@ def main():
     results = {}
     for mode in args.modes:
         done = run_mode(vlm, mode, samples, images, cache_dir / f"{short}_{mode}.jsonl")
-        dec, cid, fail, lat = [], [], [], []
+        dec, cid, fail, lat, avail = [], [], [], [], []
         for _, r in samples.iterrows():
-            rec = done[(r["split"], int(r["index"]))]
+            rec = done.get((r["split"], int(r["index"])))
+            avail.append(rec is not None)
+            if rec is None:  # full-resolution setting on a corrupted image: not run
+                dec.append("")
+                cid.append(-1)
+                fail.append(False)
+                lat.append(np.nan)
+                continue
             p = parse(rec["text"], mode, r)
             fail.append(p is None)
             # Unparseable answers fall back to keeping the CNN's prediction.
@@ -230,10 +277,11 @@ def main():
             dec.append(d)
             cid.append(c)
             lat.append(rec["latency_s"])
-        results[mode] = tuple(map(np.array, (dec, cid, fail, lat)))
+        results[mode] = tuple(map(np.array, (dec, cid, fail, lat, avail)))
         per_image[f"{mode}_class"] = cid
         per_image[f"{mode}_decision"] = dec
-        per_image[f"{mode}_raw"] = [done[(r["split"], int(r["index"]))]["text"] for _, r in samples.iterrows()]
+        per_image[f"{mode}_raw"] = [done.get((r["split"], int(r["index"])), {}).get("text", "")
+                                    for _, r in samples.iterrows()]
 
     pools = {"all": np.ones(len(samples), bool),
              "clean": (samples.split == "test").to_numpy(),

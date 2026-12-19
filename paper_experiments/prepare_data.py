@@ -3,6 +3,7 @@ Step 0: get the full 43-class GTSRB into data/gtsrb/{train,test}/<ClassId>/
 and write the track-aware train/val split to data/split.json.
 
     python prepare_data.py                      # official GTSRB archives (no login needed)
+    DATASET=btsc python prepare_data.py         # second dataset: BelgiumTSC (62 classes, ~250 MB)
     python prepare_data.py --kaggle             # Kaggle copy via kagglehub (needs a Kaggle key)
     python prepare_data.py --source /path/gtsrb # local Kaggle-style folder with Train.csv / Test.csv
 """
@@ -21,6 +22,8 @@ import common
 
 OFFICIAL = "https://sid.erda.dk/public/archives/daaeac0d7ce1152aea9b61d9f1e19370"
 ARCHIVES = ["GTSRB_Final_Training_Images.zip", "GTSRB_Final_Test_Images.zip", "GTSRB_Final_Test_GT.zip"]
+BTSC_URL = "https://btsd.ethz.ch/shareddata/BelgiumTSC"
+BTSC_ARCHIVES = ["BelgiumTSC_Training.zip", "BelgiumTSC_Testing.zip"]
 
 
 def copy_split(root, csv_name, split):
@@ -41,6 +44,39 @@ def save_png(src, dest):
     if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
         Image.open(src).convert("RGB").save(dest)
+
+
+def fetch(url, names, raw):
+    raw.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        zpath = raw / name
+        if not zpath.exists():
+            print(f"  downloading {name} ...", flush=True)
+            urllib.request.urlretrieve(f"{url}/{name}", zpath.with_suffix(".part"))
+            zpath.with_suffix(".part").rename(zpath)
+        marker = raw / f".{name}.extracted"
+        if not marker.exists():
+            with zipfile.ZipFile(zpath) as z:
+                z.extractall(raw)
+            marker.touch()
+
+
+def prepare_btsc():
+    """BelgiumTSC: Training/000CC/TTTTT_FFFFF.ppm and Testing/000CC/*.ppm, labels
+    given by the folder. Training files are renamed CCCCC_TTTTT_FFFFF.png so
+    common.track_id keeps all images of one physical sign on the same side of
+    the train/val split."""
+    raw = common.DATA_DIR.parent / "raw_btsc"
+    fetch(BTSC_URL, BTSC_ARCHIVES, raw)
+    for split, folder in (("train", "Training"), ("test", "Testing")):
+        root = next(p for p in raw.rglob(folder) if p.is_dir())
+        n = 0
+        for cls_dir in sorted(p for p in root.iterdir() if p.is_dir() and p.name.isdigit()):
+            cls = int(cls_dir.name)
+            for f in sorted(cls_dir.glob("*.ppm")):
+                save_png(f, common.DATA_DIR / split / str(cls) / f"{cls:05d}_{f.stem}.png")
+                n += 1
+        print(f"  {split}: {n:,} images")
 
 
 def prepare_official():
@@ -86,7 +122,10 @@ def main():
     args = ap.parse_args()
 
     print(f"Target: {common.DATA_DIR}")
-    if args.source or args.kaggle:
+    if common.DATASET == "btsc":
+        print(f"Source: {BTSC_URL}")
+        prepare_btsc()
+    elif args.source or args.kaggle:
         root = args.source
         if root is None:
             import kagglehub

@@ -74,7 +74,15 @@ seeds, rerun `python predict.py --overwrite`. Run `evaluate.py` and
 
 `python llm_eval.py --dry-run` prints one prompt without calling the API.
 
-`vlm_eval.py` runs Qwen2.5-VL-7B locally (about 16 GB of GPU memory, downloaded once into the Hugging Face cache) in three settings on the routed images: `text` (top-3 only, no image), `verify` (image + top-3) and `blind` (image only, pick from 43 classes). Same model and prompt for `text` and `verify`, so their difference is what seeing the image adds. `--dry-run` prints the prompts and saves the example input image. Use `--model Qwen/Qwen2.5-VL-3B-Instruct` on a smaller GPU.
+`vlm_eval.py` runs Qwen2.5-VL-7B locally (about 16 GB of GPU memory, downloaded once into the Hugging Face cache) in three settings on the routed images: `text` (top-3 only, no image), `verify` (image + top-3) and `blind` (image only, pick from 43 classes). Same model and prompt for `text` and `verify`, so their difference is what seeing the image adds. `--dry-run` prints the prompts and saves the example input image. Use `--model Qwen/Qwen2.5-VL-3B-Instruct` on a smaller GPU. Two more settings, `verify_hires` and `blind_hires`, show the VLM the original camera crop instead of the 32x32 input (clean images only), to test whether it fails just because the input is tiny. All clean routed images are always in the study set, so the two resolutions are compared on the same images.
+
+### Second dataset (BelgiumTSC)
+
+```bash
+bash run_btsc.sh        # downloads BelgiumTSC (~250 MB), trains 3 models x 3 seeds, analysis + tables
+```
+
+Everything goes to `runs/btsc/`, so GTSRB results are untouched. Any script runs on BelgiumTSC with `DATASET=btsc` in front of it. The rule-based reviewer and the VLM study are GTSRB-only, because class names and sign families are defined only for GTSRB. `make_tables.py` writes `btsc_*.tex` for the paper.
 To compare LLMs: `python llm_eval.py --models meta-llama/llama-3.1-8b-instruct meta-llama/llama-3.3-70b-instruct`
 (check the model IDs on openrouter.ai first). Responses are cached in `outputs/llm/`.
 
