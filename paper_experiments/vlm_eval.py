@@ -122,7 +122,10 @@ class VLM:
             from transformers import AutoModelForImageTextToText as Model
         self.torch = torch
         self.processor = AutoProcessor.from_pretrained(name)
-        self.model = Model.from_pretrained(name, torch_dtype=torch.bfloat16, device_map="cuda").eval()
+        try:  # transformers >= 4.56 calls it dtype; older versions torch_dtype
+            self.model = Model.from_pretrained(name, dtype=torch.bfloat16, device_map="cuda").eval()
+        except TypeError:
+            self.model = Model.from_pretrained(name, torch_dtype=torch.bfloat16, device_map="cuda").eval()
 
     def ask(self, text, image=None):
         content = ([{"type": "image"}] if image is not None else []) + [{"type": "text", "text": text}]
