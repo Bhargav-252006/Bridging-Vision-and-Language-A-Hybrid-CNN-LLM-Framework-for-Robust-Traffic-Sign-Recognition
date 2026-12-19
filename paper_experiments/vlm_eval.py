@@ -245,7 +245,7 @@ def main():
         sub = {k: tuple(a[m] for a in v) for k, v in results.items()}
         t = summarize(samples[m].reset_index(drop=True), sub)
         t.insert(0, "data", pool)
-        t.insert(1, "n", int(m.sum()))
+        t.insert(1, "images", int(m.sum()))
         tables.append(t)
     out = pd.concat(tables).round(2)
     out.insert(0, "vlm", short)
