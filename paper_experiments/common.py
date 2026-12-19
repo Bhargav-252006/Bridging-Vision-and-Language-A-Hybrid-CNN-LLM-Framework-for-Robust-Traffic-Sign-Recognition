@@ -41,13 +41,17 @@ STD = [0.2672, 0.2564, 0.2629]
 MODELS = ["convnext_tiny", "resnet18", "efficientnet_b0"]
 
 # Same per-model settings as TotalDataSetLLm/colab_llm.ipynb (CELL 7)
+# 30 epochs = exactly two cosine cycles (10 + 20 epochs, T_0=10, T_mult=2), so
+# every run ends at the learning-rate minimum. No early stopping: patience 10
+# cut runs off right after the restart at epoch 10, before the second cycle
+# finished. The best epoch is still chosen on validation.
 TRAIN_CFG = {
-    "convnext_tiny":   {"epochs": 35, "lr": 4e-4},
-    "resnet18":        {"epochs": 40, "lr": 8e-4},
-    "efficientnet_b0": {"epochs": 40, "lr": 6e-4},
+    "convnext_tiny":   {"epochs": 30, "lr": 4e-4},
+    "resnet18":        {"epochs": 30, "lr": 8e-4},
+    "efficientnet_b0": {"epochs": 30, "lr": 6e-4},
 }
 BATCH_SIZE = 128
-PATIENCE = 10
+PATIENCE = None  # set an int to re-enable early stopping
 VAL_FRACTION = 0.10
 SPLIT_SEED = 0
 

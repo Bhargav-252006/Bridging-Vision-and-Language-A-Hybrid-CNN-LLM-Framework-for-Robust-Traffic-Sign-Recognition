@@ -52,8 +52,8 @@ GPUS="0" bash run_all.sh          # e.g. GPUS="0 1" to train on two GPUs at once
 
 Progress is in `logs/`, e.g. `tail -f logs/train_main_convnext_tiny_s0.log`.
 
-**Time.** 9 main + 3 ablation training runs of 35–40 epochs each. On one
-T4-class GPU, expect about a day; on an A100, a few hours. `predict.py`
+**Time.** 9 main + 3 ablation training runs of 30 epochs each. On an RTX
+3090 Ti this is about 1.5 hours (ConvNeXt ~9 min per run, the others ~4–5 min). `predict.py`
 runs 59 test sets through 12 checkpoints, about 1–2 hours.
 
 **Rerunning.** Trained checkpoints and saved logits are skipped. After adding
@@ -95,7 +95,8 @@ To compare LLMs: `python llm_eval.py --models meta-llama/llama-3.1-8b-instruct m
 Describe the training recipe as the code runs it: AdamW (weight decay 1e-4),
 cosine warm restarts (T0 = 10, T_mult = 2), label smoothing 0.1 + focal loss
 (γ = 1), mixup (p = 0.3, α = 0.4), batch 128, AMP, gradient clipping 1.0,
-early stopping on validation accuracy (patience 10), max 35/40/40 epochs,
+30 epochs (two full cosine cycles, ending at the learning-rate minimum), no
+early stopping, checkpoint with the best validation accuracy kept,
 learning rates 4e-4 / 8e-4 / 6e-4 (ConvNeXt / ResNet / EfficientNet),
 ImageNet-pretrained backbones, class-balanced sampling. Entropy is in nats.
 

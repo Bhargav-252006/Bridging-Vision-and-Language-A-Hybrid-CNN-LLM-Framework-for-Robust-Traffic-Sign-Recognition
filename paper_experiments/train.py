@@ -123,7 +123,7 @@ def main():
             stale += 1
         print(f"  epoch {epoch + 1:3d} | train loss {run_loss / seen:.4f} | "
               f"val loss {val_loss:.4f} | val acc {val_acc:.2f}%{'  *' if improved else ''}", flush=True)
-        if stale >= common.PATIENCE:
+        if common.PATIENCE and stale >= common.PATIENCE:
             print(f"  early stop: no val improvement for {common.PATIENCE} epochs")
             break
 
