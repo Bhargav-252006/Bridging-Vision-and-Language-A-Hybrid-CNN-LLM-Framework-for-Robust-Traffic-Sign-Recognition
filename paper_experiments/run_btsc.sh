@@ -24,7 +24,13 @@ fi
 jobs=()
 for seed in $SEEDS; do
   for model in convnext_tiny resnet18 efficientnet_b0; do
-    jobs+=("$model $seed")
+    jobs+=("$model $seed main")
+  done
+done
+# plain cross-entropy ablation, same seeds
+for seed in $SEEDS; do
+  for model in convnext_tiny resnet18 efficientnet_b0; do
+    jobs+=("$model $seed ce --loss ce --no-mixup")
   done
 done
 
@@ -34,14 +40,16 @@ for g in "${!gpu_list[@]}"; do
   (
     for i in "${!jobs[@]}"; do
       [ $((i % n_gpu)) -eq "$g" ] || continue
-      read -r model seed <<< "${jobs[$i]}"
-      if [ -f "$OUT/checkpoints/main/${model}_s${seed}.json" ]; then
-        echo "skip $model seed $seed: already trained"
+      read -r model seed tag extra <<< "${jobs[$i]}"
+      if [ -f "$OUT/checkpoints/$tag/${model}_s${seed}.json" ]; then
+        echo "skip $model seed $seed ($tag): already trained"
         continue
       fi
-      echo "GPU ${gpu_list[$g]}: training $model seed $seed (btsc)"
-      CUDA_VISIBLE_DEVICES=${gpu_list[$g]} python train.py --model "$model" --seed "$seed" --tag main \
-        > "$OUT/logs/train_${model}_s${seed}.log" 2>&1
+      echo "GPU ${gpu_list[$g]}: training $model seed $seed ($tag, btsc)"
+      log="$OUT/logs/train_${model}_s${seed}.log"
+      [ "$tag" = "main" ] || log="$OUT/logs/train_${tag}_${model}_s${seed}.log"
+      CUDA_VISIBLE_DEVICES=${gpu_list[$g]} python train.py --model "$model" --seed "$seed" --tag "$tag" $extra \
+        > "$log" 2>&1
     done
   ) &
 done
@@ -51,6 +59,8 @@ echo "training finished"
 # ── 2. logits, 3. analysis ──
 CUDA_VISIBLE_DEVICES=${gpu_list[0]} python predict.py --tag main 2>&1 | tee "$OUT/logs/predict.log"
 python evaluate.py --tag main --no-rules 2>&1 | tee "$OUT/logs/evaluate.log"
+CUDA_VISIBLE_DEVICES=${gpu_list[0]} python predict.py --tag ce --no-corruptions 2>&1 | tee "$OUT/logs/predict_ce.log"
+python evaluate.py --tag ce --no-rules 2>&1 | tee "$OUT/logs/evaluate_ce.log"
 python make_tables.py 2>&1 | tee "$OUT/logs/make_tables.log"
 
 echo "btsc done: see $OUT/outputs/"

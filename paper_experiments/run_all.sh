@@ -4,7 +4,7 @@
 #   bash run_all.sh                 # one GPU
 #   GPUS="0 1 2" bash run_all.sh    # spread training over several GPUs
 #   SEEDS="0 1 2 3 4" bash run_all.sh
-#   ABLATION=0 bash run_all.sh      # skip the plain cross-entropy ablation
+#   ABLATION=0 bash run_all.sh      # skip the plain cross-entropy ablation (same seeds as SEEDS)
 #   VLM=0 bash run_all.sh           # skip the vision-language model study
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -27,8 +27,10 @@ for seed in $SEEDS; do
   done
 done
 if [ "$ABLATION" = "1" ]; then
-  for model in convnext_tiny resnet18 efficientnet_b0; do
-    jobs+=("$model 0 ce --loss ce --no-mixup")
+  for seed in ${ABLATION_SEEDS:-$SEEDS}; do
+    for model in convnext_tiny resnet18 efficientnet_b0; do
+      jobs+=("$model $seed ce --loss ce --no-mixup")
+    done
   done
 fi
 

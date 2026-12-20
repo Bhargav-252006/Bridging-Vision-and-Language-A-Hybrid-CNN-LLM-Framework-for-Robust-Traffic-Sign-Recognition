@@ -15,6 +15,11 @@ local model is run in three settings:
           tests whether the VLM fails only because the CNN input is tiny.
           Corruptions are defined on the 32x32 input, so these two settings
           run on the clean routed images only.
+  verify_ref, verify_hires_ref
+          like verify / verify_hires, but the VLM also sees one clear
+          reference photo of each of the CNN's three candidate classes
+          (the largest training crop of that class). This gives the VLM what
+          a human checker would have: an example of what each class looks like.
 
 Each setting is compared with the CNN itself, the rule-based reviewer and the
 plain entropy score on the same images. Because `text` and `verify` use the
@@ -29,6 +34,7 @@ exactly the same clean images.
     python vlm_eval.py                                   # Qwen2.5-VL-7B, all three settings
     python vlm_eval.py --model Qwen/Qwen2.5-VL-3B-Instruct --n 200
     python vlm_eval.py --dry-run                         # print the prompts, load nothing
+    python vlm_eval.py --model Qwen/Qwen3-VL-8B-Instruct  # a second, newer VLM
 
 Answers are cached in outputs/vlm/, so a stopped run resumes where it left off.
 """
@@ -49,7 +55,7 @@ import corruptions
 from llm_eval import pick_samples, score
 from llm_reviewer import SIGN_NAMES
 
-MODES = ["text", "verify", "blind", "verify_hires", "blind_hires"]
+MODES = ["text", "verify", "blind", "verify_hires", "blind_hires", "verify_ref", "verify_hires_ref"]
 VIEW_SIZE = 224
 CLASS_LIST = "\n".join(f"{i}: {SIGN_NAMES[i]}" for i in range(common.NUM_CLASSES))
 
@@ -62,14 +68,19 @@ def candidates(row):
 
 
 def base_mode(mode):
-    return mode.replace("_hires", "")
+    return mode.replace("_hires", "").replace("_ref", "")
 
 
 def is_hires(mode):
-    return mode.endswith("_hires")
+    return "_hires" in mode
+
+
+def uses_refs(mode):
+    return mode.endswith("_ref")
 
 
 def prompt(mode, row):
+    full = mode
     if mode == "blind_hires":
         return ("This is a German traffic sign, cropped from a road photo.\n"
                 f"The possible classes are:\n{CLASS_LIST}\n\n"
@@ -79,8 +90,13 @@ def prompt(mode, row):
         return ("This is a German traffic sign, cropped and shown at low resolution.\n"
                 f"The possible classes are:\n{CLASS_LIST}\n\n"
                 'Which class is it? Reply with JSON only: {"class_id": <number>}')
-    seen = ("Look at the traffic sign image." if mode == "verify"
-            else "You cannot see the image; judge only from the classifier output.")
+    if uses_refs(full):
+        seen = ("Image 1 is the traffic sign to check. Images 2, 3 and 4 are reference photos of "
+                "guesses 1, 2 and 3, in that order. Compare image 1 with the references.")
+    elif mode == "verify":
+        seen = "Look at the traffic sign image."
+    else:
+        seen = "You cannot see the image; judge only from the classifier output."
     return ("A CNN classified a German traffic sign. Its top-3 guesses are:\n"
             f"{candidates(row)}\n\n"
             f"{seen} Decide whether guess 1 is correct. If it is not, give the correct class: "
@@ -117,6 +133,18 @@ class Images:
     def __init__(self):
         self.test = common.load_split("test")
         self.corrupters = {}
+        self._refs = None
+
+    def reference(self, cls):
+        """One clear example per class: the largest training crop of that class."""
+        if self._refs is None:
+            best = {}
+            for path, label in common.load_split("train"):
+                w, h = Image.open(path).size
+                if w * h > best.get(label, (0, None))[0]:
+                    best[label] = (w * h, path)
+            self._refs = {c: p for c, (_, p) in best.items()}
+        return Image.open(self._refs[cls]).convert("RGB").resize((VIEW_SIZE, VIEW_SIZE), Image.BICUBIC)
 
     def get(self, split, index, hires=False):
         img = Image.open(self.test[index][0]).convert("RGB")
@@ -140,10 +168,7 @@ class VLM:
     def __init__(self, name):
         import torch
         from transformers import AutoProcessor
-        try:
-            from transformers import Qwen2_5_VLForConditionalGeneration as Model
-        except ImportError:
-            from transformers import AutoModelForImageTextToText as Model
+        from transformers import AutoModelForImageTextToText as Model
         self.torch = torch
         self.processor = AutoProcessor.from_pretrained(name)
         try:  # transformers >= 4.56 calls it dtype; older versions torch_dtype
@@ -151,12 +176,12 @@ class VLM:
         except TypeError:
             self.model = Model.from_pretrained(name, torch_dtype=torch.bfloat16, device_map="cuda").eval()
 
-    def ask(self, text, image=None):
-        content = ([{"type": "image"}] if image is not None else []) + [{"type": "text", "text": text}]
+    def ask(self, text, images=None):
+        images = [] if images is None else (images if isinstance(images, list) else [images])
+        content = [{"type": "image"} for _ in images] + [{"type": "text", "text": text}]
         chat = self.processor.apply_chat_template([{"role": "user", "content": content}],
                                                   add_generation_prompt=True)
-        inputs = self.processor(text=[chat], images=[image] if image is not None else None,
-                                return_tensors="pt").to("cuda")
+        inputs = self.processor(text=[chat], images=images or None, return_tensors="pt").to("cuda")
         with self.torch.inference_mode():
             out = self.model.generate(**inputs, max_new_tokens=120, do_sample=False)
         return self.processor.batch_decode(out[:, inputs["input_ids"].shape[1]:],
@@ -176,6 +201,8 @@ def run_mode(vlm, mode, samples, images, cache_path):
     with cache_path.open("a", encoding="utf-8") as f:
         for i, row in enumerate(todo, 1):
             image = None if mode == "text" else images.get(row["split"], int(row["index"]), is_hires(mode))
+            if uses_refs(mode):
+                image = [image] + [images.reference(int(row[f"top{j}_id"])) for j in (1, 2, 3)]
             t0 = time.time()
             text = vlm.ask(prompt(mode, row), image)
             rec = {"split": row["split"], "index": int(row["index"]), "text": text,
@@ -240,6 +267,13 @@ def main():
         for mode in args.modes:
             print(f"\n----- {mode} -----\n{prompt(mode, row)}")
         imgs = Images()
+        if any(uses_refs(m) for m in args.modes):
+            refs = [imgs.reference(int(row[f"top{j}_id"])) for j in (1, 2, 3)]
+            strip = Image.new("RGB", (VIEW_SIZE * 4, VIEW_SIZE))
+            for k, im in enumerate([imgs.get(row["split"], int(row["index"]))] + refs):
+                strip.paste(im, (k * VIEW_SIZE, 0))
+            strip.save(res_dir / "vlm_example_input_ref.png")
+            print(f"example with references: {res_dir / 'vlm_example_input_ref.png'}")
         imgs.get(row["split"], int(row["index"])).save(res_dir / "vlm_example_input.png")
         print(f"\nexample image the VLM sees: {res_dir / 'vlm_example_input.png'}")
         c = samples[samples.split == "test"]
@@ -253,7 +287,7 @@ def main():
     images = Images()
     vlm = VLM(args.model)
     short = args.model.split("/")[-1]
-    cache_dir = common.ROOT / "outputs" / "vlm"
+    cache_dir = common.OUT_ROOT / "outputs" / "vlm"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     per_image = samples.copy()

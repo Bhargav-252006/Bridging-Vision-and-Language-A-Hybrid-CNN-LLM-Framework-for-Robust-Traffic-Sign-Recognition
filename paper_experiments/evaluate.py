@@ -249,6 +249,14 @@ def main():
         # Gate thresholds are tuned on VALIDATION only.
         p_val = np.mean(member_probs(L_val, keys, temps), axis=0)
         val_conf, val_ent = p_val.max(1), entropy(p_val)
+        # Second option, common in deployment studies: tune on one random half
+        # of the clean TEST set and report on the other half (validation here is
+        # easier than test, so val-tuned gates route more than their target).
+        half = np.random.default_rng(1234).permutation(len(y_test))
+        half_a, half_b = half[:len(half) // 2], half[len(half) // 2:]
+        p_t = np.mean(member_probs(L_test, keys, temps), axis=0)
+        tuned_test = {r: (np.quantile(p_t.max(1)[half_a], r), np.quantile(entropy(p_t)[half_a], 1 - r))
+                      for r in ROUTE_RATES}
         tuned = {r: (np.quantile(val_conf, r), np.quantile(val_ent, 1 - r))
                  for r in sorted(set(ROUTE_RATES + [args.route_rate]))}
 
@@ -270,6 +278,9 @@ def main():
                 all_wrong.append(wrong)
                 p_raw = np.mean(member_probs(L, keys), axis=0)
                 raw_gate.append((p_raw.max(1), entropy(p_raw)))
+                if not args.no_rules:  # the rules were written for raw softmax outputs
+                    all_scores["rule_reviewer_raw_probs"].append(
+                        np.vectorize(RULE_SCORE.get)(rule_decisions(p_raw)).astype(float))
                 cal_gate.append((p.max(1), entropy(p)))
                 if pool_name == "corrupted":
                     name, sev = split[len("test_"):].rsplit("_", 1)
@@ -309,15 +320,26 @@ def main():
                 settings = [("paper 0.85/0.50", PAPER_CONF, PAPER_ENT)]
                 if label == "temp_scaled":
                     settings += [(f"val-tuned {int(r * 100)}%", *tuned[r]) for r in ROUTE_RATES]
-                for gname, c_thr, e_thr in settings:
-                    routed = (conf < c_thr) | (ent > e_thr)
+                keep_all = np.ones(len(conf), bool)
+                if label == "temp_scaled":
+                    # clean: report on test half B only; corrupted: all images
+                    keep_b = np.zeros(len(conf), bool)
+                    keep_b[half_b] = True
+                    keep_b = keep_b if pool_name == "clean" else keep_all
+                    settings = [(g, c, e, keep_all) for g, c, e in settings]
+                    settings += [(f"test-half-tuned {int(r * 100)}%", *tuned_test[r], keep_b) for r in ROUTE_RATES]
+                else:
+                    settings = [(g, c, e, keep_all) for g, c, e in settings]
+                for gname, c_thr, e_thr, keep in settings:
+                    routed = ((conf < c_thr) | (ent > e_thr))[keep]
+                    w = wrong[keep]
                     gate_rows.append({
                         "data": pool_name, "probs": label, "gate": gname, "seed": seed,
                         "conf_thr": c_thr, "ent_thr": e_thr,
                         "routed_%": 100 * routed.mean(),
-                        "errors_routed_%": 100 * (routed & wrong).sum() / max(wrong.sum(), 1),
-                        "direct_accuracy_%": 100 * (1 - wrong[~routed].mean()) if (~routed).any() else np.nan,
-                        "routed_error_rate_%": 100 * wrong[routed].mean() if routed.any() else np.nan,
+                        "errors_routed_%": 100 * (routed & w).sum() / max(w.sum(), 1),
+                        "direct_accuracy_%": 100 * (1 - w[~routed].mean()) if (~routed).any() else np.nan,
+                        "routed_error_rate_%": 100 * w[routed].mean() if routed.any() else np.nan,
                     })
         print(f"seed {seed}: done")
 

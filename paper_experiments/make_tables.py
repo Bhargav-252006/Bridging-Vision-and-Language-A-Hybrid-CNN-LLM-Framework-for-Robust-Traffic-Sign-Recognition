@@ -21,7 +21,8 @@ SYSTEM_NAMES = {"convnext_tiny": "ConvNeXt-Tiny", "resnet18": "ResNet-18",
                 "ensemble+tta": "Ensemble + TTA"}
 SCORE_NAMES = {"max_prob": "Max. probability", "entropy": "Entropy", "margin": "Margin",
                "member_disagreement": "Member disagreement", "mutual_information": "Mutual information",
-               "rules": "Rule-based reviewer"}
+               "rule_reviewer": "Rule-based reviewer (calibrated probs.)",
+               "rule_reviewer_raw_probs": "Rule-based reviewer (raw probs.)"}
 
 
 def pm(cell, digits=2):
@@ -123,6 +124,12 @@ def vlm(res):
     if not files:
         raise FileNotFoundError("vlm_summary_*.csv")
     df = pd.concat(pd.read_csv(f) for f in files)
+    many = df.vlm.nunique() > 1
+    is_vlm = df.method.str.startswith("VLM")
+    if many:  # name the model on VLM rows; keep the shared baseline rows once
+        df.loc[is_vlm, "method"] = df.loc[is_vlm, "vlm"].str.replace("-Instruct", "") + " " + \
+            df.loc[is_vlm, "method"].str[4:]
+        df = pd.concat([df[~is_vlm].drop_duplicates(["data", "method"]), df[is_vlm]])
     rows = []
     for data in ("clean", "corrupted", "all"):
         sub = df[df.data == data]
@@ -133,7 +140,7 @@ def vlm(res):
         for _, r in sub.iterrows():
             if str(r.method).startswith("entropy"):
                 continue
-            if data == "all" and "hires" in str(r.method):  # clean images only: shown in the clean block
+            if data == "all" and "hires" in str(r.method).lower():  # clean images only: shown in the clean block
                 continue
             rows.append([data, str(r.method).replace("_", " "), pm(r.get("accuracy_%")),
                          pm(r.get("error_recall_%")), pm(r.get("error_precision_%")),
