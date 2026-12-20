@@ -34,8 +34,12 @@ def load_models(tag, device):
 def run_split(split, dataset, models, device, args):
     out = common.logit_path(split, args.tag)
     if out.exists() and not args.overwrite:
-        print(f"  {split}: exists, skipping")
-        return
+        with np.load(out) as f:
+            missing = set(models) - set(f.files)
+        if not missing:
+            print(f"  {split}: exists, skipping")
+            return
+        print(f"  {split}: exists but lacks {sorted(missing)}, recomputing")
     loader = DataLoader(dataset, batch_size=512, shuffle=False,
                         num_workers=args.workers, pin_memory=True)
     logits = {k: [] for k in models}
